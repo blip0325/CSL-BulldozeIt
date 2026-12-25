@@ -3,9 +3,9 @@ name: Build and Release
 on:
   push:
     branches: [main, master]
+    tags:
+      - 'v*'
   workflow_dispatch:
-  # schedule:
-  #   - cron: '0 0 * * 1'   # 需要定时检查上游时再取消注释
 
 permissions:
   contents: write
@@ -13,6 +13,8 @@ permissions:
 env:
   SOLUTION_PATH: BulldozeIt.sln
   CONFIGURATION: Release
+  MOD_NAME: BulldozeIt
+  REF_PACKAGE_URL: https://github.com/keallu/CSL-Reference-Assemblies/releases/latest/download/CSL-RefAssemblies.zip
 
 jobs:
   build:
@@ -33,6 +35,38 @@ jobs:
           Get-ChildItem -Recurse -Include *.sln,*.csproj -ErrorAction SilentlyContinue |
             Select-Object FullName
 
+      - name: Download reference assemblies
+        shell: pwsh
+        run: |
+          $lib = "lib"
+          New-Item -ItemType Directory -Force -Path $lib | Out-Null
+          $zip = "ref.zip"
+          try {
+            Invoke-WebRequest -Uri $env:REF_PACKAGE_URL -OutFile $zip -UseBasicParsing
+            Expand-Archive -Path $zip -DestinationPath $lib -Force
+            Write-Host "Downloaded reference assemblies:"
+            Get-ChildItem $lib -Recurse -Filter *.dll | Select-Object FullName
+          } catch {
+            Write-Error "Failed to download reference assemblies: $_"
+            exit 1
+          }
+
+      - name: Patch csproj HintPaths
+        shell: pwsh
+        run: |
+          $csproj = Get-ChildItem -Recurse -Filter BulldozeIt.csproj | Select-Object -First 1
+          if (-not $csproj) { Write-Error "csproj not found"; exit 1 }
+
+          $content = Get-Content $csproj.FullName -Raw
+
+          $pattern = '<HintPath>[^<]*\\([^\\<]+\.dll)</HintPath>'
+          $replacement = '<HintPath>..\lib\$1</HintPath>'
+          $newContent = [regex]::Replace($content, $pattern, $replacement)
+
+          Set-Content -Path $csproj.FullName -Value $newContent -Encoding UTF8
+          Write-Host "Patched HintPaths in $($csproj.FullName)"
+          Select-String -Path $csproj.FullName -Pattern 'HintPath' | ForEach-Object { $_.Line }
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
@@ -46,30 +80,36 @@ jobs:
       - name: Build
         run: msbuild "$env:SOLUTION_PATH" /p:Configuration=$env:CONFIGURATION /m
 
-      - name: Collect DLLs
+      - name: Package mod folder
         shell: pwsh
         run: |
-          $out = "dist"
-          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $modName = $env:MOD_NAME
+          $stage = "dist/$modName"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
           Get-ChildItem -Recurse -Filter *.dll |
             Where-Object { $_.FullName -match "\\bin\\$env:CONFIGURATION\\" } |
             ForEach-Object {
-              Copy-Item $_.FullName -Destination $out -Force
-              Write-Host "Copied: $($_.FullName)"
+              Copy-Item $_.FullName -Destination $stage -Force
+              Write-Host "Copied to staging: $($_.FullName)"
             }
-          if (-not (Get-ChildItem $out -Filter *.dll)) {
-            Write-Error "No DLL found under bin/$env:CONFIGURATION"
+
+          if (-not (Get-ChildItem $stage -Filter *.dll)) {
+            Write-Error "No DLL found in staging folder"
           }
+
+          Compress-Archive -Path $stage -DestinationPath "dist/$modName.zip" -Force
+          Write-Host "Created dist/$modName.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mod-dll
-          path: dist/*.dll
+          name: mod-zip
+          path: dist/BulldozeIt.zip
 
-      - name: Create Release (tag push only)
+      - name: Create Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.dll
+          files: dist/BulldozeIt.zip
           generate_release_notes: true
