@@ -2,28 +2,76 @@ name: Build and Release
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
+  # schedule:
+  #   - cron: '0 0 * * 1'   # 需要定时检查上游时再取消注释
+
+permissions:
+  contents: write
+
+env:
+  # ⚠️ 改成仓库根目录下实际的 .sln 文件名，例如 BulldozeIt.sln
+  SOLUTION_PATH: BulldozeIt.sln
+  CONFIGURATION: Release
+  PLATFORM: x64
 
 jobs:
   build:
     runs-on: windows-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
         with:
-          submodules: recursive   # 如果有子模块，必须加
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: List repository files
+        run: |
+          Write-Host "=== Root ==="
+          Get-ChildItem -Force | Select-Object Name, Mode
+          Write-Host "=== .sln / .csproj ==="
+          Get-ChildItem -Recurse -Include *.sln,*.csproj -ErrorAction SilentlyContinue |
+            Select-Object FullName
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      - name: Restore NuGet
-        run: nuget restore
+      - name: Setup NuGet
+        uses: NuGet/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        run: nuget restore "$env:SOLUTION_PATH"
+        continue-on-error: true
 
       - name: Build
-        run: msbuild YourMod.sln /p:Configuration=Release /p:Platform=x64
+        run: msbuild "$env:SOLUTION_PATH" /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /m
+
+      - name: Collect DLLs
+        shell: pwsh
+        run: |
+          $out = "dist"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Get-ChildItem -Recurse -Filter *.dll |
+            Where-Object { $_.FullName -match "\\bin\\$env:CONFIGURATION\\" } |
+            ForEach-Object {
+              Copy-Item $_.FullName -Destination $out -Force
+              Write-Host "Copied: $($_.FullName)"
+            }
+          if (-not (Get-ChildItem $out -Filter *.dll)) {
+            Write-Error "No DLL found under bin/$env:CONFIGURATION"
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: mod-dll
-          path: bin/Release/*.dll
+          path: dist/*.dll
+
+      - name: Create Release (tag push only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.dll
+          generate_release_notes: true
