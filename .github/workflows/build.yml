@@ -11,10 +11,8 @@ permissions:
   contents: write
 
 env:
-  # ⚠️ 改成仓库根目录下实际的 .sln 文件名，例如 BulldozeIt.sln
   SOLUTION_PATH: BulldozeIt.sln
   CONFIGURATION: Release
-  PLATFORM: x64
 
 jobs:
   build:
@@ -46,7 +44,7 @@ jobs:
         continue-on-error: true
 
       - name: Build
-        run: msbuild "$env:SOLUTION_PATH" /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /m
+        run: msbuild "$env:SOLUTION_PATH" /p:Configuration=$env:CONFIGURATION /m
 
       - name: Collect DLLs
         shell: pwsh
